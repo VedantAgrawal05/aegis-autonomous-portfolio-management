@@ -1,0 +1,51 @@
+"""Simulation engine and quantitative performance analytics for AEGIS."""
+
+from src.simulation.engine import (
+    SimulationConfig,
+    SimulationEngine,
+    SimulationResult,
+    StrategyMode,
+    run_benchmark_comparison,
+)
+from src.simulation.metrics import (
+    EXPOSURE_DRIFT_TOLERANCE,
+    RISK_FREE_RATE_ANNUAL,
+    AggregatePerformanceMetrics,
+    BenchmarkComparisonSummary,
+    ClientExposureDriftSummary,
+    ClientPerformanceMetrics,
+    ExposureDriftSummary,
+    TierExposureDriftSummary,
+    TierPerformanceSummary,
+    aggregate_exposure_drift,
+    check_snapshot_invariants,
+    compare_strategy_metrics,
+    compute_aggregate_metrics,
+    compute_client_exposure_drift,
+    compute_client_metrics,
+    compute_exposure_drift_summary,
+)
+
+__all__ = [
+    "AggregatePerformanceMetrics",
+    "BenchmarkComparisonSummary",
+    "ClientExposureDriftSummary",
+    "ClientPerformanceMetrics",
+    "EXPOSURE_DRIFT_TOLERANCE",
+    "ExposureDriftSummary",
+    "RISK_FREE_RATE_ANNUAL",
+    "SimulationConfig",
+    "SimulationEngine",
+    "SimulationResult",
+    "StrategyMode",
+    "TierExposureDriftSummary",
+    "TierPerformanceSummary",
+    "aggregate_exposure_drift",
+    "check_snapshot_invariants",
+    "compare_strategy_metrics",
+    "compute_aggregate_metrics",
+    "compute_client_exposure_drift",
+    "compute_client_metrics",
+    "compute_exposure_drift_summary",
+    "run_benchmark_comparison",
+]
