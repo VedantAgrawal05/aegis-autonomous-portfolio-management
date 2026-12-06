@@ -1,5 +1,11 @@
 # AEGIS – Autonomous Multi-Agent Portfolio Management System
 
+> ### 🚀 Live Demo
+>
+> **[🚀 Launch Live Demo](https://aegis-autonomous-portfolio-management.onrender.com/)**
+>
+> *Hosted on Render using a strictly read-only synthetic portfolio simulation.*
+
 ## A. Project Overview
 
 - **Project Name:** AEGIS – Autonomous Multi-Agent Portfolio Management System
