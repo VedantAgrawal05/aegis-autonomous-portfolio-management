@@ -31,8 +31,11 @@ else
     echo "[AEGIS] Existing completed simulation runs detected; skipping seed."
 fi
 
-echo "[AEGIS] Starting read-only Streamlit dashboard on port ${STREAMLIT_SERVER_PORT:-8501}..."
+APP_PORT="${PORT:-${STREAMLIT_SERVER_PORT:-8501}}"
+export STREAMLIT_SERVER_PORT="${APP_PORT}"
+
+echo "[AEGIS] Starting read-only Streamlit dashboard on port ${APP_PORT}..."
 exec streamlit run app.py \
-    --server.port="${STREAMLIT_SERVER_PORT:-8501}" \
+    --server.port="${APP_PORT}" \
     --server.address="${STREAMLIT_SERVER_ADDRESS:-0.0.0.0}" \
     --server.headless=true

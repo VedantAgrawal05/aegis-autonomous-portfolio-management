@@ -34,9 +34,9 @@ RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
 
 USER aegis
 
-EXPOSE 8501
+EXPOSE 8501 10000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)" || exit 1
+    CMD python -c "import os, urllib.request; port = os.environ.get('PORT') or os.environ.get('STREAMLIT_SERVER_PORT') or '8501'; urllib.request.urlopen(f'http://127.0.0.1:{port}/_stcore/health', timeout=3)" || exit 1
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
