@@ -9,7 +9,11 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.ui.data_service import DashboardDataService, RunAnalyticsBundle
+from src.simulation.metrics import compare_strategy_metrics
+from src.ui.data_service import (
+    RunAnalyticsBundle,
+    StrategyInsightSummary,
+)
 from src.ui.design_system import (
     DESIGN_TOKENS,
     REGIME_COLORS,
@@ -393,8 +397,8 @@ def _render_health_and_attention(bundle: RunAnalyticsBundle, *, guided_mode: boo
 
 def _render_strategy_insight_and_charts(
     bundle: RunAnalyticsBundle,
-    aegis_bundle: Optional[RunAnalyticsBundle],
-    saa_bundle: Optional[RunAnalyticsBundle],
+    aegis_summary: Optional[StrategyInsightSummary],
+    saa_summary: Optional[StrategyInsightSummary],
     *,
     guided_mode: bool,
 ) -> None:
@@ -409,8 +413,10 @@ def _render_strategy_insight_and_charts(
             unsafe_allow_html=True,
         )
 
-        if aegis_bundle is not None and saa_bundle is not None:
-            cmp = DashboardDataService.build_comparison(aegis_bundle, saa_bundle)
+        if aegis_summary is not None and saa_summary is not None:
+            cmp = compare_strategy_metrics(
+                aegis_summary.aggregate_metrics, saa_summary.aggregate_metrics
+            )
             a_m = cmp.aegis_metrics
             b_m = cmp.baseline_metrics
             ret_diff_pp = (a_m.aum_weighted_total_return - b_m.aum_weighted_total_return) * 100.0
@@ -480,10 +486,10 @@ def _render_strategy_insight_and_charts(
                     },
                     {
                         "Metric": term_label("passive_drift", guided=guided_mode),
-                        "AEGIS": f"{aegis_bundle.exposure_drift.total_drift_snapshots:,} snapshots",
-                        "Static SAA": f"{saa_bundle.exposure_drift.total_drift_snapshots:,} snapshots",
+                        "AEGIS": f"{aegis_summary.total_drift_snapshots:,} snapshots",
+                        "Static SAA": f"{saa_summary.total_drift_snapshots:,} snapshots",
                         "Difference": (
-                            f"{aegis_bundle.exposure_drift.total_drift_snapshots - saa_bundle.exposure_drift.total_drift_snapshots:+,} snapshots"
+                            f"{aegis_summary.total_drift_snapshots - saa_summary.total_drift_snapshots:+,} snapshots"
                         ),
                     },
                 ]
@@ -638,16 +644,28 @@ def render_overview(
     guided_mode: bool = True,
     aegis_comparison_bundle: Optional[RunAnalyticsBundle] = None,
     saa_comparison_bundle: Optional[RunAnalyticsBundle] = None,
+    aegis_summary: Optional[StrategyInsightSummary] = None,
+    saa_summary: Optional[StrategyInsightSummary] = None,
 ) -> None:
     """Render the redesigned Stage 3 Portfolio Command Center landing experience."""
+    eff_aegis_summary = aegis_summary or (
+        StrategyInsightSummary.from_bundle(aegis_comparison_bundle)
+        if aegis_comparison_bundle is not None
+        else None
+    )
+    eff_saa_summary = saa_summary or (
+        StrategyInsightSummary.from_bundle(saa_comparison_bundle)
+        if saa_comparison_bundle is not None
+        else None
+    )
     _render_onboarding_guide(guided_mode=guided_mode)
     _render_hero_command_center(bundle, guided_mode=guided_mode)
     _render_kpi_hierarchy(bundle, guided_mode=guided_mode)
     _render_health_and_attention(bundle, guided_mode=guided_mode)
     _render_strategy_insight_and_charts(
         bundle,
-        aegis_comparison_bundle,
-        saa_comparison_bundle,
+        eff_aegis_summary,
+        eff_saa_summary,
         guided_mode=guided_mode,
     )
     _render_getting_started_steps()

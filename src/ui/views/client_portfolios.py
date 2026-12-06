@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -12,7 +12,11 @@ import streamlit as st
 
 from src.models.assets import RiskTolerance
 from src.models.domain import ClientProfile, PortfolioSnapshot
-from src.ui.data_service import DashboardDataService, RunAnalyticsBundle
+from src.ui.data_service import (
+    ClientDirectorySummary,
+    DashboardDataService,
+    RunAnalyticsBundle,
+)
 from src.ui.design_system import (
     DESIGN_TOKENS,
     StatusTone,
@@ -78,9 +82,45 @@ def _classify_client_policy_status(
     return ("Healthy", "Healthy", "healthy", "✓")
 
 
-def build_client_directory_entries(bundle: RunAnalyticsBundle) -> list[ClientDirectoryEntry]:
-    """Assemble run-isolated summary records for every client in the bundle."""
+def build_client_directory_entries(
+    bundle: Optional[RunAnalyticsBundle] = None,
+    *,
+    summary: Optional[ClientDirectorySummary] = None,
+) -> list[ClientDirectoryEntry]:
+    """Assemble run-isolated summary records from either a full bundle or directory summary."""
     entries: list[ClientDirectoryEntry] = []
+    if summary is not None:
+        for row in sorted(summary.rows, key=lambda r: r.client_id):
+            status_label, status_cat, status_tone, status_icon = _classify_client_policy_status(
+                compliance_breaches=row.compliance_breaches_count,
+                risk_rejections=row.risk_rejections_count,
+                drawdown_breaches=row.drawdown_breaches_count,
+                drift_snapshots=row.drift_snapshots,
+            )
+            entries.append(
+                ClientDirectoryEntry(
+                    client_id=row.client_id,
+                    full_name=row.full_name,
+                    risk_tolerance=row.risk_tolerance,
+                    investment_objective=row.investment_objective,
+                    portfolio_value=float(row.portfolio_value),
+                    total_return=float(row.total_return),
+                    annualized_return=float(row.annualized_return),
+                    max_drawdown=float(row.max_drawdown),
+                    cash_balance=float(row.cash_balance),
+                    cash_weight=float(row.cash_weight),
+                    status_label=status_label,
+                    status_category=status_cat,
+                    status_tone=status_tone,
+                    status_icon=status_icon,
+                    drift_snapshots=row.drift_snapshots,
+                )
+            )
+        return entries
+
+    if bundle is None:
+        return entries
+
     for cid, client in sorted(bundle.clients_by_id.items()):
         metrics = bundle.client_metrics.get(cid)
         snap = bundle.latest_snapshots_by_client.get(cid)
@@ -190,13 +230,27 @@ def _tier_badge_html(tier_value: str) -> str:
     return status_badge_html(tier_value, tone="attention", icon="▲")
 
 
-def _render_directory_view(bundle: RunAnalyticsBundle, *, guided_mode: bool) -> None:
+def _render_directory_view(
+    bundle: Optional[RunAnalyticsBundle] = None,
+    *,
+    guided_mode: bool,
+    directory_summary: Optional[ClientDirectorySummary] = None,
+) -> None:
     """Render searchable, filterable 50-client portfolio directory."""
-    agg = bundle.aggregate_metrics
+    if directory_summary is not None:
+        agg = directory_summary.aggregate_metrics
+        strategy = directory_summary.strategy
+    elif bundle is not None:
+        agg = bundle.aggregate_metrics
+        strategy = bundle.strategy
+    else:
+        st.warning("No client directory summary is available.")
+        return
+
     strategy_label = (
-        "AEGIS Regime-Aware" if bundle.strategy == "AEGIS" else "Static SAA Baseline"
+        "AEGIS Regime-Aware" if strategy == "AEGIS" else "Static SAA Baseline"
     )
-    all_entries = build_client_directory_entries(bundle)
+    all_entries = build_client_directory_entries(bundle, summary=directory_summary)
     cons_cnt = sum(1 for e in all_entries if e.risk_tolerance == RiskTolerance.CONSERVATIVE.value)
     mod_cnt = sum(1 for e in all_entries if e.risk_tolerance == RiskTolerance.MODERATE.value)
     aggr_cnt = sum(1 for e in all_entries if e.risk_tolerance == RiskTolerance.AGGRESSIVE.value)
@@ -1273,17 +1327,51 @@ def _render_sub_activity(
 
 def render_client_portfolios(
     service: DashboardDataService,
-    bundle: RunAnalyticsBundle,
+    bundle: Optional[RunAnalyticsBundle] = None,
     *,
     guided_mode: bool = True,
     benchmark_bundle: Optional[RunAnalyticsBundle] = None,
     market_df: Optional[pd.DataFrame] = None,
+    directory_summary: Optional[ClientDirectorySummary] = None,
+    bundle_loader: Optional[Callable[[], Optional[RunAnalyticsBundle]]] = None,
+    benchmark_loader: Optional[Callable[[], Optional[RunAnalyticsBundle]]] = None,
+    market_loader: Optional[Callable[[], Optional[pd.DataFrame]]] = None,
 ) -> None:
     """Render Stage 4 Client Directory and Individual Client Portfolio Workspace."""
     if st.session_state.get("aegis_portfolios_mode") not in ("directory", "workspace"):
         st.session_state["aegis_portfolios_mode"] = "directory"
     if st.session_state.get("aegis_client_subnav") not in CLIENT_SUBNAV_IDS:
         st.session_state["aegis_client_subnav"] = CLIENT_SUBNAV_IDS[0]
+
+    if st.session_state["aegis_portfolios_mode"] == "directory":
+        if directory_summary is not None:
+            valid_ids = sorted(r.client_id for r in directory_summary.rows)
+        elif bundle is not None:
+            valid_ids = sorted(bundle.clients_by_id.keys())
+        elif bundle_loader is not None:
+            with st.spinner("Loading client portfolio directory..."):
+                bundle = bundle_loader()
+            valid_ids = sorted(bundle.clients_by_id.keys()) if bundle is not None else []
+        else:
+            valid_ids = []
+
+        if not valid_ids:
+            st.warning("No client mandates are present in the selected simulation run.")
+            return
+        if st.session_state.get("aegis_selected_client_id") not in valid_ids:
+            st.session_state["aegis_selected_client_id"] = valid_ids[0]
+
+        _render_directory_view(
+            bundle, guided_mode=guided_mode, directory_summary=directory_summary
+        )
+        return
+
+    if bundle is None and bundle_loader is not None:
+        with st.spinner("Loading client portfolio workspace..."):
+            bundle = bundle_loader()
+    if bundle is None:
+        st.warning("No client mandates are present in the selected simulation run.")
+        return
 
     valid_ids = sorted(bundle.clients_by_id.keys())
     if not valid_ids:
@@ -1292,10 +1380,6 @@ def render_client_portfolios(
 
     if st.session_state.get("aegis_selected_client_id") not in bundle.clients_by_id:
         st.session_state["aegis_selected_client_id"] = valid_ids[0]
-
-    if st.session_state["aegis_portfolios_mode"] == "directory":
-        _render_directory_view(bundle, guided_mode=guided_mode)
-        return
 
     client_id = st.session_state["aegis_selected_client_id"]
     client = bundle.clients_by_id[client_id]
@@ -1325,8 +1409,14 @@ def render_client_portfolios(
     elif active_sub == "Holdings":
         _render_sub_holdings(service, bundle, client_id, latest_snap, guided_mode=guided_mode)
     elif active_sub == "Performance":
+        if benchmark_bundle is None and benchmark_loader is not None:
+            with st.spinner("Loading Static SAA comparison series..."):
+                benchmark_bundle = benchmark_loader()
         _render_sub_performance(bundle, benchmark_bundle, client, c_snaps, guided_mode=guided_mode)
     elif active_sub == "Risk":
+        if market_df is None and market_loader is not None:
+            with st.spinner("Loading synthetic market risk inputs..."):
+                market_df = market_loader()
         _render_sub_risk(service, bundle, client, c_snaps, market_df, guided_mode=guided_mode)
     elif active_sub == "Activity":
         _render_sub_activity(bundle, client_id, guided_mode=guided_mode)

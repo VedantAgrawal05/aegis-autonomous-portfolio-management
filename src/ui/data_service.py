@@ -60,6 +60,55 @@ class ClientHoldingPosition:
     implied_price: float
 
 
+@dataclass(frozen=True)
+class StrategyInsightSummary:
+    """Lightweight run summary for Strategy Insight panel without retaining full history."""
+
+    run_id: str
+    strategy: str
+    aggregate_metrics: AggregatePerformanceMetrics
+    total_drift_snapshots: int
+
+    @classmethod
+    def from_bundle(cls, bundle: "RunAnalyticsBundle") -> "StrategyInsightSummary":
+        return cls(
+            run_id=bundle.run.run_id,
+            strategy=bundle.strategy,
+            aggregate_metrics=bundle.aggregate_metrics,
+            total_drift_snapshots=bundle.exposure_drift.total_drift_snapshots,
+        )
+
+
+@dataclass(frozen=True)
+class ClientDirectoryRowData:
+    """Lightweight client summary row for the Portfolio Directory."""
+
+    client_id: str
+    full_name: str
+    risk_tolerance: str
+    investment_objective: str
+    portfolio_value: float
+    total_return: float
+    annualized_return: float
+    max_drawdown: float
+    cash_balance: float
+    cash_weight: float
+    compliance_breaches_count: int
+    risk_rejections_count: int
+    drawdown_breaches_count: int
+    drift_snapshots: int
+
+
+@dataclass(frozen=True)
+class ClientDirectorySummary:
+    """Lightweight run-scoped directory summary without full snapshot/trade history."""
+
+    run: SimulationRun
+    strategy: str
+    aggregate_metrics: AggregatePerformanceMetrics
+    rows: list[ClientDirectoryRowData]
+
+
 @dataclass
 class RunAnalyticsBundle:
     """Complete read-only analytics bundle scoped strictly to a single simulation run."""
@@ -267,32 +316,68 @@ class DashboardDataService:
         if end_date is not None:
             clauses.append("snapshot_date <= ?")
             params.append(end_date.isoformat())
-        rows = conn.execute(
-            f"""
-            SELECT * FROM portfolio_snapshots
-            WHERE {' AND '.join(clauses)}
-            ORDER BY snapshot_date, client_id
-            """,
-            params,
-        ).fetchall()
-        return [
-            PortfolioSnapshot(
-                run_id=r["run_id"],
-                client_id=r["client_id"],
-                snapshot_date=date.fromisoformat(r["snapshot_date"]),
-                cash_balance=float(r["cash_balance"]),
-                holdings_value=float(r["holdings_value"]),
-                total_nav=float(r["total_nav"]),
-                daily_return=float(r["daily_return"]),
-                cumulative_return=float(r["cumulative_return"]),
-                drawdown=float(r["drawdown"]),
-                rolling_volatility=float(r["rolling_volatility"]),
-                regime_id=int(r["regime_id"]),
-                regime_label=r["regime_label"],
-                weights=json.loads(r["weights_json"]),
+
+        prev_factory = conn.row_factory
+        conn.row_factory = None
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    run_id, client_id, snapshot_date, cash_balance, holdings_value,
+                    total_nav, daily_return, cumulative_return, drawdown,
+                    rolling_volatility, regime_id, regime_label, weights_json
+                FROM portfolio_snapshots
+                WHERE {' AND '.join(clauses)}
+                ORDER BY snapshot_date, client_id
+                """,
+                params,
+            ).fetchall()
+        finally:
+            conn.row_factory = prev_factory
+
+        date_cache: dict[str, date] = {}
+        from_iso = date.fromisoformat
+        loads = json.loads
+        construct = PortfolioSnapshot.model_construct
+        result: list[PortfolioSnapshot] = []
+        append = result.append
+        for (
+            rid,
+            cid,
+            d_str,
+            cash_bal,
+            hold_val,
+            tot_nav,
+            d_ret,
+            c_ret,
+            dd,
+            r_vol,
+            reg_id,
+            reg_lbl,
+            w_json,
+        ) in rows:
+            s_date = date_cache.get(d_str)
+            if s_date is None:
+                s_date = from_iso(d_str)
+                date_cache[d_str] = s_date
+            append(
+                construct(
+                    run_id=rid,
+                    client_id=cid,
+                    snapshot_date=s_date,
+                    cash_balance=float(cash_bal),
+                    holdings_value=float(hold_val),
+                    total_nav=float(tot_nav),
+                    daily_return=float(d_ret),
+                    cumulative_return=float(c_ret),
+                    drawdown=float(dd),
+                    rolling_volatility=float(r_vol),
+                    regime_id=int(reg_id),
+                    regime_label=reg_lbl,
+                    weights=loads(w_json),
+                )
             )
-            for r in rows
-        ]
+        return result
 
     def _load_transactions_for_run(
         self,
@@ -311,33 +396,69 @@ class DashboardDataService:
         if end_date is not None:
             clauses.append("trade_date <= ?")
             params.append(end_date.isoformat())
-        rows = conn.execute(
-            f"""
-            SELECT * FROM transactions
-            WHERE {' AND '.join(clauses)}
-            ORDER BY trade_date, created_at
-            """,
-            params,
-        ).fetchall()
-        return [
-            TradeOrder(
-                trade_id=r["trade_id"],
-                run_id=r["run_id"],
-                client_id=r["client_id"],
-                trade_date=date.fromisoformat(r["trade_date"]),
-                symbol=r["symbol"],
-                side=TradeSide(r["side"]),
-                quantity=float(r["quantity"]),
-                unit_price=float(r["unit_price"]),
-                notional=float(r["notional"]),
-                fee_usd=float(r["fee_usd"]),
-                slippage_usd=float(r["slippage_usd"]),
-                status=TradeStatus(r["status"]),
-                compliance_token=r["compliance_token"],
-                reason=r["reason"] or "",
+
+        prev_factory = conn.row_factory
+        conn.row_factory = None
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    trade_id, run_id, client_id, trade_date, symbol, side,
+                    quantity, unit_price, notional, fee_usd, slippage_usd,
+                    status, compliance_token, reason
+                FROM transactions
+                WHERE {' AND '.join(clauses)}
+                ORDER BY trade_date, created_at
+                """,
+                params,
+            ).fetchall()
+        finally:
+            conn.row_factory = prev_factory
+
+        date_cache: dict[str, date] = {}
+        from_iso = date.fromisoformat
+        construct = TradeOrder.model_construct
+        result: list[TradeOrder] = []
+        append = result.append
+        for (
+            tid,
+            rid,
+            cid,
+            td_str,
+            sym,
+            side_val,
+            qty,
+            u_price,
+            notional,
+            fee,
+            slip,
+            st_val,
+            tok,
+            reason,
+        ) in rows:
+            t_date = date_cache.get(td_str)
+            if t_date is None:
+                t_date = from_iso(td_str)
+                date_cache[td_str] = t_date
+            append(
+                construct(
+                    trade_id=tid,
+                    run_id=rid,
+                    client_id=cid,
+                    trade_date=t_date,
+                    symbol=sym,
+                    side=TradeSide(side_val),
+                    quantity=float(qty),
+                    unit_price=float(u_price),
+                    notional=float(notional),
+                    fee_usd=float(fee),
+                    slippage_usd=float(slip),
+                    status=TradeStatus(st_val),
+                    compliance_token=tok,
+                    reason=reason or "",
+                )
             )
-            for r in rows
-        ]
+        return result
 
     def _load_compliance_logs_for_run(
         self,
@@ -345,6 +466,8 @@ class DashboardDataService:
         run_id: str,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
+        *,
+        lightweight: bool = False,
     ) -> list[ComplianceDecision]:
         if not self._has_table(conn, "compliance_logs"):
             return []
@@ -356,33 +479,108 @@ class DashboardDataService:
         if end_date is not None:
             clauses.append("as_of_date <= ?")
             params.append(end_date.isoformat())
-        rows = conn.execute(
-            f"""
-            SELECT * FROM compliance_logs
-            WHERE {' AND '.join(clauses)}
-            ORDER BY as_of_date, created_at
-            """,
-            params,
-        ).fetchall()
-        return [
-            ComplianceDecision(
-                log_id=r["log_id"],
-                run_id=r["run_id"],
-                client_id=r["client_id"],
-                as_of_date=date.fromisoformat(r["as_of_date"]),
-                status=ComplianceStatus(r["status"]),
-                approved=r["status"] == ComplianceStatus.APPROVED.value,
-                approval_token=r["approval_token"],
-                proposal_fingerprint=r["proposal_fingerprint"],
-                trade_fingerprints=json.loads(r["trade_fingerprints_json"] or "{}"),
-                checks_passed=json.loads(r["checks_passed_json"]),
-                checks_failed=json.loads(r["checks_failed_json"]),
-                reason_codes=json.loads(r["reason_codes_json"]),
-                details=r["details"],
-                proposed_trade_ids=json.loads(r["proposed_trade_ids_json"]),
+
+        prev_factory = conn.row_factory
+        conn.row_factory = None
+        try:
+            if lightweight:
+                rows = conn.execute(
+                    f"""
+                    SELECT log_id, run_id, client_id, as_of_date, status
+                    FROM compliance_logs
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY as_of_date, created_at
+                    """,
+                    params,
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        log_id, run_id, client_id, as_of_date, status,
+                        approval_token, proposal_fingerprint, trade_fingerprints_json,
+                        checks_passed_json, checks_failed_json, reason_codes_json,
+                        details, proposed_trade_ids_json
+                    FROM compliance_logs
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY as_of_date, created_at
+                    """,
+                    params,
+                ).fetchall()
+        finally:
+            conn.row_factory = prev_factory
+
+        date_cache: dict[str, date] = {}
+        from_iso = date.fromisoformat
+        construct = ComplianceDecision.model_construct
+        approved_val = ComplianceStatus.APPROVED.value
+        if lightweight:
+            result: list[ComplianceDecision] = []
+            for lid, rid, cid, d_str, st_val in rows:
+                a_date = date_cache.get(d_str)
+                if a_date is None:
+                    a_date = from_iso(d_str)
+                    date_cache[d_str] = a_date
+                result.append(
+                    construct(
+                        log_id=lid,
+                        run_id=rid,
+                        client_id=cid,
+                        as_of_date=a_date,
+                        status=ComplianceStatus(st_val),
+                        approved=(st_val == approved_val),
+                        approval_token=None,
+                        proposal_fingerprint="",
+                        trade_fingerprints={},
+                        checks_passed=[],
+                        checks_failed=[],
+                        reason_codes=[],
+                        details="",
+                        proposed_trade_ids=[],
+                    )
+                )
+            return result
+
+        loads = json.loads
+        result = []
+        for (
+            lid,
+            rid,
+            cid,
+            d_str,
+            st_val,
+            tok,
+            pfp,
+            tfp_j,
+            cp_j,
+            cf_j,
+            rc_j,
+            details,
+            pt_j,
+        ) in rows:
+            a_date = date_cache.get(d_str)
+            if a_date is None:
+                a_date = from_iso(d_str)
+                date_cache[d_str] = a_date
+            result.append(
+                construct(
+                    log_id=lid,
+                    run_id=rid,
+                    client_id=cid,
+                    as_of_date=a_date,
+                    status=ComplianceStatus(st_val),
+                    approved=(st_val == approved_val),
+                    approval_token=tok,
+                    proposal_fingerprint=pfp,
+                    trade_fingerprints=loads(tfp_j or "{}"),
+                    checks_passed=loads(cp_j),
+                    checks_failed=loads(cf_j),
+                    reason_codes=loads(rc_j),
+                    details=details,
+                    proposed_trade_ids=loads(pt_j),
+                )
             )
-            for r in rows
-        ]
+        return result
 
     def _load_workflow_audits_for_run(
         self,
@@ -390,6 +588,8 @@ class DashboardDataService:
         run_id: str,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
+        *,
+        lightweight: bool = False,
     ) -> list[WorkflowAuditRecord]:
         if not self._has_table(conn, "workflow_audit_logs"):
             return []
@@ -401,44 +601,122 @@ class DashboardDataService:
         if end_date is not None:
             clauses.append("as_of_date <= ?")
             params.append(end_date.isoformat())
-        rows = conn.execute(
-            f"""
-            SELECT * FROM workflow_audit_logs
-            WHERE {' AND '.join(clauses)}
-            ORDER BY as_of_date, created_at
-            """,
-            params,
-        ).fetchall()
-        return [
-            WorkflowAuditRecord(
-                audit_id=r["audit_id"],
-                run_id=r["run_id"],
-                rebalance_id=r["rebalance_id"],
-                client_id=r["client_id"],
-                as_of_date=date.fromisoformat(r["as_of_date"]),
-                execution_status=r["execution_status"],
-                risk_approved=None if r["risk_approved"] is None else bool(r["risk_approved"]),
-                compliance_approved=(
-                    None if r["compliance_approved"] is None else bool(r["compliance_approved"])
-                ),
-                compliance_token=r["compliance_token"],
-                rejection_reasons=json.loads(r["rejection_reasons_json"]),
-                proposed_trade_ids=json.loads(r["proposed_trade_ids_json"]),
-                executed_trade_ids=json.loads(r["executed_trade_ids_json"]),
-                agent_decisions=json.loads(r["agent_decisions_json"]),
-                created_at=datetime.fromisoformat(r["created_at"]),
-            )
-            for r in rows
-        ]
 
-    def load_run_bundle(
+        prev_factory = conn.row_factory
+        conn.row_factory = None
+        try:
+            if lightweight:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        audit_id, run_id, rebalance_id, client_id, as_of_date,
+                        execution_status, risk_approved, compliance_approved,
+                        rejection_reasons_json, proposed_trade_ids_json
+                    FROM workflow_audit_logs
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY as_of_date, created_at
+                    """,
+                    params,
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""
+                    SELECT
+                        audit_id, run_id, rebalance_id, client_id, as_of_date,
+                        execution_status, risk_approved, compliance_approved,
+                        compliance_token, rejection_reasons_json, proposed_trade_ids_json,
+                        executed_trade_ids_json, agent_decisions_json, created_at
+                    FROM workflow_audit_logs
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY as_of_date, created_at
+                    """,
+                    params,
+                ).fetchall()
+        finally:
+            conn.row_factory = prev_factory
+
+        date_cache: dict[str, date] = {}
+        from_iso = date.fromisoformat
+        loads = json.loads
+        construct = WorkflowAuditRecord.model_construct
+        if lightweight:
+            result: list[WorkflowAuditRecord] = []
+            for aid, rid, reb_id, cid, d_str, ex_st, r_app, c_app, rr_j, pt_j in rows:
+                a_date = date_cache.get(d_str)
+                if a_date is None:
+                    a_date = from_iso(d_str)
+                    date_cache[d_str] = a_date
+                result.append(
+                    construct(
+                        audit_id=aid,
+                        run_id=rid,
+                        rebalance_id=reb_id,
+                        client_id=cid,
+                        as_of_date=a_date,
+                        execution_status=ex_st,
+                        risk_approved=None if r_app is None else bool(r_app),
+                        compliance_approved=None if c_app is None else bool(c_app),
+                        compliance_token=None,
+                        rejection_reasons=loads(rr_j),
+                        proposed_trade_ids=loads(pt_j),
+                        executed_trade_ids=[],
+                        agent_decisions={},
+                        created_at=datetime.min,
+                    )
+                )
+            return result
+
+        dt_from_iso = datetime.fromisoformat
+        result = []
+        for (
+            aid,
+            rid,
+            reb_id,
+            cid,
+            d_str,
+            ex_st,
+            r_app,
+            c_app,
+            tok,
+            rr_j,
+            pt_j,
+            et_j,
+            ad_j,
+            cr_at,
+        ) in rows:
+            a_date = date_cache.get(d_str)
+            if a_date is None:
+                a_date = from_iso(d_str)
+                date_cache[d_str] = a_date
+            result.append(
+                construct(
+                    audit_id=aid,
+                    run_id=rid,
+                    rebalance_id=reb_id,
+                    client_id=cid,
+                    as_of_date=a_date,
+                    execution_status=ex_st,
+                    risk_approved=None if r_app is None else bool(r_app),
+                    compliance_approved=None if c_app is None else bool(c_app),
+                    compliance_token=tok,
+                    rejection_reasons=loads(rr_j),
+                    proposed_trade_ids=loads(pt_j),
+                    executed_trade_ids=loads(et_j),
+                    agent_decisions=loads(ad_j),
+                    created_at=dt_from_iso(cr_at),
+                )
+            )
+        return result
+
+    def _compute_run_core(
         self,
         run_id: str,
         *,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
-    ) -> Optional[RunAnalyticsBundle]:
-        """Load and compute run-scoped metrics, daily AUM curve, and drift analytics."""
+        lightweight: bool = False,
+    ) -> Optional[dict]:
+        """Single shared loader & analytics pipeline for full bundles and lightweight summaries."""
         runs = {r.run_id: r for r in self.list_simulation_runs()}
         sim_run = runs.get(run_id)
         if sim_run is None:
@@ -458,10 +736,10 @@ class DashboardDataService:
                 conn, run_id, start_date=start_date, end_date=end_date
             )
             comp_logs = self._load_compliance_logs_for_run(
-                conn, run_id, start_date=start_date, end_date=end_date
+                conn, run_id, start_date=start_date, end_date=end_date, lightweight=lightweight
             )
             audits = self._load_workflow_audits_for_run(
-                conn, run_id, start_date=start_date, end_date=end_date
+                conn, run_id, start_date=start_date, end_date=end_date, lightweight=lightweight
             )
         finally:
             conn.close()
@@ -472,7 +750,6 @@ class DashboardDataService:
             snaps_by_client.setdefault(s.client_id, []).append(s)
             latest_by_client[s.client_id] = s
 
-        # Only include clients participating in this run (or all clients if snapshots empty)
         active_client_ids = sorted(
             {s.client_id for s in snapshots} & set(clients_by_id.keys())
         ) or sorted(clients_by_id.keys())
@@ -526,22 +803,120 @@ class DashboardDataService:
             exposure_drift=drift_summary,
         )
 
-        daily_series = _build_daily_series_df(snapshots, active_clients)
+        return {
+            "run": sim_run,
+            "strategy": strategy,
+            "active_clients": active_clients,
+            "snapshots": snapshots,
+            "transactions": transactions,
+            "comp_logs": comp_logs,
+            "audits": audits,
+            "agg_metrics": agg_metrics,
+            "per_client_metrics": per_client_metrics,
+            "drift_summary": drift_summary,
+            "invariant_violations": invariant_violations,
+            "latest_by_client": latest_by_client,
+        }
 
+    def load_run_bundle(
+        self,
+        run_id: str,
+        *,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+    ) -> Optional[RunAnalyticsBundle]:
+        """Load and compute run-scoped metrics, daily AUM curve, and drift analytics."""
+        core = self._compute_run_core(run_id, start_date=start_date, end_date=end_date)
+        if core is None:
+            return None
+
+        daily_series = _build_daily_series_df(core["snapshots"], core["active_clients"])
         return RunAnalyticsBundle(
-            run=sim_run,
-            strategy=strategy,
-            clients_by_id=active_clients,
-            snapshots=snapshots,
-            transactions=transactions,
-            compliance_logs=comp_logs,
-            workflow_audits=audits,
-            aggregate_metrics=agg_metrics,
-            client_metrics=per_client_metrics,
-            exposure_drift=drift_summary,
-            invariant_violations=invariant_violations,
+            run=core["run"],
+            strategy=core["strategy"],
+            clients_by_id=core["active_clients"],
+            snapshots=core["snapshots"],
+            transactions=core["transactions"],
+            compliance_logs=core["comp_logs"],
+            workflow_audits=core["audits"],
+            aggregate_metrics=core["agg_metrics"],
+            client_metrics=core["per_client_metrics"],
+            exposure_drift=core["drift_summary"],
+            invariant_violations=core["invariant_violations"],
             daily_series=daily_series,
-            latest_snapshots_by_client=latest_by_client,
+            latest_snapshots_by_client=core["latest_by_client"],
+        )
+
+    def load_strategy_insight_summary(
+        self,
+        run_id: str,
+        *,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+    ) -> Optional[StrategyInsightSummary]:
+        """Load aggregate comparison metrics without retaining full history objects in memory."""
+        core = self._compute_run_core(
+            run_id, start_date=start_date, end_date=end_date, lightweight=True
+        )
+        if core is None:
+            return None
+        return StrategyInsightSummary(
+            run_id=run_id,
+            strategy=core["strategy"],
+            aggregate_metrics=core["agg_metrics"],
+            total_drift_snapshots=core["drift_summary"].total_drift_snapshots,
+        )
+
+    def load_directory_summary(
+        self,
+        run_id: str,
+        *,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+    ) -> Optional[ClientDirectorySummary]:
+        """Load lightweight 50-client directory summary without retaining full snapshot history."""
+        core = self._compute_run_core(
+            run_id, start_date=start_date, end_date=end_date, lightweight=True
+        )
+        if core is None:
+            return None
+
+        rows: list[ClientDirectoryRowData] = []
+        active_clients = core["active_clients"]
+        per_client_metrics = core["per_client_metrics"]
+        latest_by_client = core["latest_by_client"]
+        for cid, client in sorted(active_clients.items()):
+            metrics = per_client_metrics.get(cid)
+            snap = latest_by_client.get(cid)
+            if metrics is None:
+                continue
+            cur_nav = snap.total_nav if snap is not None else metrics.ending_nav
+            cur_cash = snap.cash_balance if snap is not None else 0.0
+            cash_w = snap.weights.get("CASH", 0.0) if snap is not None else 0.0
+            drift_cnt = metrics.exposure_drift.total_drift_snapshots if metrics.exposure_drift else 0
+            rows.append(
+                ClientDirectoryRowData(
+                    client_id=cid,
+                    full_name=client.full_name,
+                    risk_tolerance=client.risk_tolerance.value,
+                    investment_objective=client.investment_objective,
+                    portfolio_value=float(cur_nav),
+                    total_return=float(metrics.total_return),
+                    annualized_return=float(metrics.annualized_return),
+                    max_drawdown=float(metrics.max_drawdown),
+                    cash_balance=float(cur_cash),
+                    cash_weight=float(cash_w),
+                    compliance_breaches_count=metrics.compliance_breaches_count,
+                    risk_rejections_count=metrics.risk_rejections_count,
+                    drawdown_breaches_count=metrics.drawdown_breaches_count,
+                    drift_snapshots=drift_cnt,
+                )
+            )
+        return ClientDirectorySummary(
+            run=core["run"],
+            strategy=core["strategy"],
+            aggregate_metrics=core["agg_metrics"],
+            rows=rows,
         )
 
     def get_client_holdings_for_run(
@@ -738,17 +1113,17 @@ def _db_version_token(db_path: Path) -> tuple[str, int, int]:
     return (str(db_path.resolve()), int(stat.st_mtime_ns), int(stat.st_size))
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_resource(show_spinner=False, max_entries=4)
 def cached_list_runs(db_token: tuple[str, int, int]) -> list[SimulationRun]:
     return DashboardDataService(db_token[0]).list_simulation_runs()
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_resource(show_spinner=False, max_entries=4)
 def cached_run_capital_summaries(db_token: tuple[str, int, int]) -> dict[str, tuple[float, float]]:
     return DashboardDataService(db_token[0]).get_run_capital_summaries()
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_resource(show_spinner=False, max_entries=2)
 def cached_load_run_bundle(
     db_token: tuple[str, int, int],
     run_id: str,
@@ -762,7 +1137,35 @@ def cached_load_run_bundle(
     )
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_resource(show_spinner=False, max_entries=4)
+def cached_load_strategy_insight_summary(
+    db_token: tuple[str, int, int],
+    run_id: str,
+    start_iso: Optional[str] = None,
+    end_iso: Optional[str] = None,
+) -> Optional[StrategyInsightSummary]:
+    s_date = date.fromisoformat(start_iso) if start_iso else None
+    e_date = date.fromisoformat(end_iso) if end_iso else None
+    return DashboardDataService(db_token[0]).load_strategy_insight_summary(
+        run_id, start_date=s_date, end_date=e_date
+    )
+
+
+@st.cache_resource(show_spinner=False, max_entries=4)
+def cached_load_directory_summary(
+    db_token: tuple[str, int, int],
+    run_id: str,
+    start_iso: Optional[str] = None,
+    end_iso: Optional[str] = None,
+) -> Optional[ClientDirectorySummary]:
+    s_date = date.fromisoformat(start_iso) if start_iso else None
+    e_date = date.fromisoformat(end_iso) if end_iso else None
+    return DashboardDataService(db_token[0]).load_directory_summary(
+        run_id, start_date=s_date, end_date=e_date
+    )
+
+
+@st.cache_resource(show_spinner=False, max_entries=1)
 def cached_market_data(csv_path_str: str = str(DEFAULT_MARKET_CSV)) -> Optional[pd.DataFrame]:
     path = Path(csv_path_str)
     if not path.exists():
