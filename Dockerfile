@@ -34,6 +34,9 @@ RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
 
 USER aegis
 
+# Pre-generate the deterministic 50-client x 504-day simulation database at build time
+RUN python -m src.simulation.cli --db-path /app/data/aegis_portfolio.db
+
 EXPOSE 8501 10000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
